@@ -1,0 +1,822 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>soundscape — generative instrument</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap');
+
+  :root {
+    --bg:#0a0b0d; --panel:#111316; --panel-2:#16191d; --line:#23272d;
+    --line-soft:#1a1d22; --txt:#d6dade; --txt-dim:#6c7480; --txt-faint:#424a54;
+    --accent:#e8552d; --accent-dim:#7a3320; --lock:#d8b24a; --solo:#4ec6a8;
+    --radius:3px;
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html,body { height:100%; background:var(--bg); color:var(--txt);
+    font-family:'Archivo',sans-serif; -webkit-font-smoothing:antialiased; overflow:hidden; }
+  body::before { content:""; position:fixed; inset:0;
+    background-image:repeating-linear-gradient(0deg, rgba(255,255,255,0.012) 0 1px, transparent 1px 3px);
+    pointer-events:none; z-index:999; }
+  .app { height:100vh; display:flex; flex-direction:column; }
+
+  header { display:flex; align-items:baseline; gap:14px; padding:14px 20px 12px;
+    border-bottom:1px solid var(--line); background:linear-gradient(180deg,#0c0e10,var(--bg)); }
+  header .mark { font-family:'Space Mono',monospace; font-weight:700; letter-spacing:2px;
+    font-size:14px; color:var(--txt); }
+  header .mark .dot { color:var(--accent); }
+  header .sub { font-size:10px; letter-spacing:3px; text-transform:uppercase;
+    color:var(--txt-faint); font-family:'Space Mono',monospace; }
+  header .right { margin-left:auto; font-size:10px; letter-spacing:2px; text-transform:uppercase;
+    color:var(--txt-dim); font-family:'Space Mono',monospace; display:flex; gap:18px; align-items:center; }
+  header .right .live { color:var(--accent); }
+  header .right .live::before { content:"●"; margin-right:6px; font-size:8px;
+    animation:blink 1.6s steps(2) infinite; }
+  @keyframes blink { 50% { opacity:.25; } }
+  header .gbtn { font-family:'Space Mono',monospace; font-size:9px; letter-spacing:1px;
+    text-transform:uppercase; color:var(--txt-dim); background:var(--panel-2);
+    border:1px solid var(--line); border-radius:2px; padding:5px 9px; cursor:pointer; }
+  header .gbtn:hover { color:var(--accent); border-color:var(--accent-dim); }
+
+  .colkey { display:grid; grid-template-columns:46px 1.7fr 1.5fr 0.9fr 0.9fr 1fr 120px;
+    padding:7px 20px; border-bottom:1px solid var(--line-soft); font-family:'Space Mono',monospace;
+    font-size:9px; letter-spacing:1.5px; text-transform:uppercase; color:var(--txt-faint); background:var(--panel); }
+  .colkey span { padding:0 4px; }
+
+  .rows { flex:1; overflow:hidden; display:flex; flex-direction:column; }
+  .row { flex:1; display:grid; grid-template-columns:46px 1.7fr 1.5fr 0.9fr 0.9fr 1fr 120px;
+    align-items:center; padding:0 20px; border-bottom:1px solid var(--line-soft);
+    position:relative; transition:background .15s; }
+  .row:hover { background:#0e1013; }
+  .row.muted { opacity:.4; }
+  .row.locked { background:linear-gradient(90deg, rgba(216,178,74,0.05), transparent 40%); }
+  .row.soloed { background:linear-gradient(90deg, rgba(78,198,168,0.05), transparent 40%); }
+
+  .cell-idx { display:flex; flex-direction:column; align-items:flex-start; gap:5px; padding-left:4px; }
+  .cell-idx .num { font-family:'Space Mono',monospace; font-size:11px; color:var(--txt-dim); font-weight:700; }
+  .actdot { width:7px; height:7px; border-radius:50%; background:var(--txt-faint);
+    transition:background .05s, box-shadow .05s; }
+  .row.firing .actdot { background:var(--accent); box-shadow:0 0 8px 1px var(--accent); }
+
+  .cell-pool { padding:0 8px; min-width:0; }
+  .pool-name { font-family:'Space Mono',monospace; font-size:12px; color:var(--txt);
+    display:flex; align-items:center; gap:8px; cursor:pointer;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pool-name .folder { color:var(--txt-faint); font-size:11px; }
+  .pool-name:hover { color:var(--accent); }
+  .pool-meta { display:flex; align-items:center; gap:10px; margin-top:4px;
+    font-family:'Space Mono',monospace; font-size:9px; letter-spacing:.5px; color:var(--txt-faint); }
+  .pool-meta .count { color:var(--txt-dim); }
+  .tag { font-size:8px; letter-spacing:1px; text-transform:uppercase; padding:1px 5px;
+    border:1px solid var(--line); border-radius:2px; color:var(--txt-dim); cursor:pointer; }
+  .tag:hover { border-color:var(--accent-dim); color:var(--accent); }
+  .nowplaying { color:var(--accent); font-size:9px; opacity:0; transition:opacity .1s;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:130px; }
+  .row.firing .nowplaying { opacity:1; }
+
+  .pool-acts { display:inline-flex; gap:4px; margin-left:6px; opacity:0; transition:opacity .12s; }
+  .row:hover .pool-acts { opacity:1; }
+  .pool-acts .pa { width:16px; height:16px; border:1px solid var(--line); border-radius:2px;
+    background:var(--panel-2); color:var(--txt-faint); font-size:10px; line-height:1; cursor:pointer;
+    display:inline-flex; align-items:center; justify-content:center; }
+  .pool-acts .pa:hover { color:var(--accent); border-color:var(--accent-dim); }
+
+  .cell-trig { padding:0 8px; }
+  .seg { display:flex; border:1px solid var(--line); border-radius:var(--radius);
+    overflow:hidden; width:fit-content; margin-bottom:7px; }
+  .seg button { background:transparent; border:none; color:var(--txt-dim);
+    font-family:'Space Mono',monospace; font-size:9px; letter-spacing:1px; text-transform:uppercase;
+    padding:4px 9px; cursor:pointer; border-right:1px solid var(--line); }
+  .seg button:last-child { border-right:none; }
+  .seg button.on { background:var(--accent); color:#0a0b0d; font-weight:700; }
+  .rangerow { display:flex; align-items:center; gap:7px; }
+  .rangerow .lbl { font-family:'Space Mono',monospace; font-size:9px; color:var(--txt-faint); min-width:64px; }
+  .track-slim { -webkit-appearance:none; appearance:none; height:3px; border-radius:2px;
+    background:var(--line); flex:1; outline:none; cursor:pointer; }
+  .track-slim::-webkit-slider-thumb { -webkit-appearance:none; width:11px; height:11px; border-radius:50%;
+    background:var(--txt-dim); cursor:pointer; border:2px solid var(--bg); }
+  .track-slim::-webkit-slider-thumb:hover { background:var(--accent); }
+  .val { font-family:'Space Mono',monospace; font-size:9px; color:var(--txt-dim); min-width:40px; text-align:right; }
+
+  .cell-knob { padding:0 8px; display:flex; flex-direction:column; gap:6px; align-items:flex-start; }
+  .knob-lbl { font-family:'Space Mono',monospace; font-size:9px; letter-spacing:1px;
+    text-transform:uppercase; color:var(--txt-faint); }
+  .knob-val { font-family:'Space Mono',monospace; font-size:13px; color:var(--txt); cursor:ns-resize; user-select:none; }
+  .knob-val small { color:var(--txt-faint); font-size:9px; }
+
+  .cell-gain { padding:0 8px; }
+  .meter { height:3px; background:var(--line); border-radius:2px; margin-top:8px; overflow:hidden; position:relative; }
+  .meter > i { position:absolute; left:0; top:0; bottom:0;
+    background:linear-gradient(90deg,var(--accent-dim),var(--accent)); width:0%; transition:width .05s; }
+
+  .cell-ctl { display:flex; gap:6px; justify-content:flex-end; padding-left:8px; }
+  .ctl { width:30px; height:30px; border:1px solid var(--line); background:var(--panel-2);
+    border-radius:var(--radius); color:var(--txt-dim); cursor:pointer; display:flex; align-items:center;
+    justify-content:center; font-family:'Space Mono',monospace; font-size:9px; font-weight:700;
+    letter-spacing:.5px; transition:all .12s; user-select:none; }
+  .ctl:hover { border-color:var(--txt-dim); color:var(--txt); }
+  .ctl svg { width:13px; height:13px; }
+  .ctl.reroll:hover { border-color:var(--accent); color:var(--accent); }
+  .ctl.reroll:active { transform:rotate(180deg); }
+  .ctl.on.mute { background:#3a1410; border-color:var(--accent); color:var(--accent); }
+  .ctl.on.solo { background:#0f2e27; border-color:var(--solo); color:var(--solo); }
+  .ctl.on.lock { background:#2e2710; border-color:var(--lock); color:var(--lock); }
+
+  .master { border-top:1px solid var(--line); background:linear-gradient(180deg,var(--panel),#0c0e10);
+    padding:14px 20px; display:flex; align-items:center; gap:26px; position:relative; }
+  .progress { position:absolute; top:0; left:0; right:0; height:2px; background:var(--line-soft); }
+  .progress > i { position:absolute; left:0; top:0; bottom:0; width:0%; background:var(--accent);
+    box-shadow:0 0 6px var(--accent); }
+  .progress.render > i { background:var(--lock); box-shadow:0 0 6px var(--lock); }
+  .progress .ptime { position:absolute; right:0; top:6px; font-family:'Space Mono',monospace;
+    font-size:8px; letter-spacing:1px; color:var(--txt-faint); }
+  .m-group { display:flex; flex-direction:column; gap:6px; }
+  .m-group .m-lbl { font-family:'Space Mono',monospace; font-size:9px; letter-spacing:2px;
+    text-transform:uppercase; color:var(--txt-faint); }
+  .m-field { display:flex; align-items:baseline; gap:6px; }
+  .m-field .big { font-family:'Space Mono',monospace; font-size:18px; color:var(--txt); font-weight:700; min-width:52px; text-align:center; }
+  .stepper { display:flex; gap:4px; }
+  .stepper button { width:22px; height:22px; background:var(--panel-2); border:1px solid var(--line);
+    border-radius:2px; color:var(--txt-dim); cursor:pointer; font-size:12px; line-height:1; }
+  .stepper button:hover { color:var(--accent); border-color:var(--accent-dim); }
+  .seg.master button { padding:5px 10px; }
+  .m-spacer { flex:1; }
+  .seed-box { font-family:'Space Mono',monospace; font-size:13px; color:var(--txt);
+    border:1px solid var(--line); border-radius:var(--radius); padding:6px 10px; background:var(--panel-2);
+    letter-spacing:1px; display:flex; align-items:center; gap:10px; }
+  .seed-box .dice { color:var(--txt-faint); cursor:pointer; }
+  .seed-box .dice:hover { color:var(--accent); }
+  .btn-major { border:1px solid var(--line); background:var(--panel-2); color:var(--txt);
+    font-family:'Space Mono',monospace; font-weight:700; font-size:11px; letter-spacing:1.5px;
+    text-transform:uppercase; padding:11px 18px; border-radius:var(--radius); cursor:pointer;
+    display:flex; align-items:center; gap:9px; transition:all .12s; }
+  .btn-major:hover { border-color:var(--txt-dim); }
+  .btn-major:disabled { opacity:.4; cursor:not-allowed; }
+  .btn-major.reroll-all:hover { border-color:var(--accent); color:var(--accent); }
+  .btn-major.export.rendering { border-color:var(--lock); color:var(--lock); }
+  .btn-major.play { background:var(--accent); border-color:var(--accent); color:#0a0b0d; }
+  .btn-major.play:hover { background:#ff6234; }
+  .btn-major.play.playing { background:var(--panel-2); border-color:var(--accent); color:var(--accent); }
+  .btn-major svg { width:15px; height:15px; }
+
+  .toast { position:fixed; bottom:92px; left:50%; transform:translateX(-50%);
+    font-family:'Space Mono',monospace; font-size:10px; color:var(--txt-dim); letter-spacing:1px;
+    background:var(--panel); padding:8px 16px; border:1px solid var(--line); border-radius:20px;
+    opacity:0; transition:opacity .25s; pointer-events:none; max-width:70vw; text-align:center; }
+  .toast.show { opacity:1; }
+  .toast b { color:var(--accent); }
+
+  /* first-run overlay */
+  .veil { position:fixed; inset:0; background:rgba(8,9,11,.86); backdrop-filter:blur(3px);
+    z-index:1000; display:flex; align-items:center; justify-content:center; }
+  .veil.hidden { display:none; }
+  .veil .card { background:var(--panel); border:1px solid var(--line); border-radius:6px;
+    padding:34px 38px; max-width:460px; text-align:center; }
+  .veil h1 { font-family:'Space Mono',monospace; font-size:16px; letter-spacing:2px; margin-bottom:14px; }
+  .veil h1 .dot { color:var(--accent); }
+  .veil p { color:var(--txt-dim); font-size:13px; line-height:1.6; margin-bottom:10px; }
+  .veil .small { font-size:11px; color:var(--txt-faint); margin-bottom:22px; }
+  .veil button { font-family:'Space Mono',monospace; font-weight:700; font-size:12px; letter-spacing:1px;
+    text-transform:uppercase; background:var(--accent); color:#0a0b0d; border:none; border-radius:var(--radius);
+    padding:12px 22px; cursor:pointer; }
+  .veil button:hover { background:#ff6234; }
+  .veil .note { margin-top:18px; font-size:10px; color:var(--txt-faint); line-height:1.5; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <span class="mark">SOUNDSCAPE<span class="dot">.</span></span>
+    <span class="sub">generative instrument</span>
+    <div class="right">
+      <button class="gbtn" id="addrow" title="re-scan all assigned folders">re-scan</button>
+      <span id="poly">0 voices</span>
+      <span class="live" id="livelbl">idle</span>
+    </div>
+  </header>
+
+  <div class="colkey">
+    <span>#</span><span>pool / vibe</span><span>trigger</span>
+    <span>pitch</span><span>pan</span><span>gain</span>
+    <span style="text-align:right;">mute · solo · lock · roll</span>
+  </div>
+
+  <div class="rows" id="rows"></div>
+
+  <div class="master">
+    <div class="progress" id="progress"><i id="progfill"></i><span class="ptime" id="ptime"></span></div>
+    <div class="m-group">
+      <span class="m-lbl">duration</span>
+      <div class="m-field">
+        <span class="stepper"><button onclick="bumpDur(-1)">–</button></span>
+        <span class="big" id="dur">0:12</span>
+        <span class="stepper"><button onclick="bumpDur(1)">+</button></span>
+      </div>
+    </div>
+    <div class="m-group">
+      <span class="m-lbl">tail policy</span>
+      <div class="seg master" id="tailseg">
+        <button class="on" data-tail="ring" onclick="segPick(this)">ring out</button>
+        <button data-tail="fade" onclick="segPick(this)">fade</button>
+        <button data-tail="cut" onclick="segPick(this)">cut</button>
+      </div>
+    </div>
+    <div class="m-group">
+      <span class="m-lbl">master seed</span>
+      <div class="seed-box"><span id="seed">A7K-2F9</span><span class="dice" onclick="newSeed()" title="new seed">⟳</span></div>
+    </div>
+    <div class="m-spacer"></div>
+    <button class="btn-major reroll-all" onclick="rerollAll()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+      re-roll all
+    </button>
+    <button class="btn-major export" id="exportbtn" onclick="doExport()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+      <span id="exportlbl">export</span>
+    </button>
+    <button class="btn-major play" id="playbtn" onclick="togglePlay()">
+      <svg id="playicon" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5l12 7-12 7z"/></svg>
+      <span id="playlbl">play</span>
+    </button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<div class="veil" id="veil">
+  <div class="card">
+    <h1>SOUNDSCAPE<span class="dot">.</span></h1>
+    <p>A generative soundscape instrument. Point each track at a folder of <b>.wav</b> samples and let it compose.</p>
+    <p class="small">Audio runs entirely in your browser — nothing is uploaded anywhere.</p>
+    <button onclick="enterApp()">enter</button>
+    <div class="note">Best in Chrome, Edge or Brave. Folder access uses the File System Access API; you'll be asked to grant read permission per folder.</div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   SOUNDSCAPE — Web Audio generative engine
+   ============================================================ */
+
+const NUM_TRACKS = 8;
+const fsaSupported = ('showDirectoryPicker' in window);
+
+let actx = null;            // AudioContext (created on first gesture)
+let masterGain = null;
+function audio(){
+  if(!actx){
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = actx.createGain();
+    masterGain.gain.value = 0.9;
+    masterGain.connect(actx.destination);
+  }
+  return actx;
+}
+
+/* ---------- track model ---------- */
+function makeTrack(i){
+  return {
+    i,
+    name:"—", folderName:"empty", dirHandle:null,
+    files:[],            // {name, handle}
+    buffers:new Map(),   // name -> AudioBuffer
+    count:0,
+    mode:"oneshot",      // oneshot | sustained
+    trig:"density",      // density | overlap | gap
+    // ranges
+    densityMin:3, densityMax:7,        // hits across duration (oneshot)
+    lenMin:4, lenMax:9,                // seconds between starts (sustained)
+    minGap:0.12,                       // seconds — anti-pileup floor (oneshot)
+    pitch:2,                           // +/- semitones jitter
+    pan:50,                            // +/- percent spread
+    gain:0.8,                          // 0..1
+    // runtime
+    mute:false, solo:false, lock:false,
+    schedule:[],         // array of {time, name, dur} for current take (per loop)
+    lockedSchedule:null, // frozen schedule when locked
+    nowName:"",
+    rng:null
+  };
+}
+const tracks = Array.from({length:NUM_TRACKS}, (_,i)=>makeTrack(i));
+
+/* ---------- seeded RNG (mulberry32) ---------- */
+function makeRng(seed){
+  let a = seed >>> 0;
+  return function(){
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function seedToInt(s){ let h=2166136261; for(const c of s){ h^=c.charCodeAt(0); h=Math.imul(h,16777619);} return h>>>0; }
+let masterSeedStr = "A7K-2F9";
+
+/* ---------- duration ---------- */
+let durIdx = 2;
+const durs = ["0:06","0:08","0:12","0:20","0:45","1:30","3:00"];
+function durSeconds(){ const [m,s]=durs[durIdx].split(':').map(Number); return m*60+s; }
+function fmt(t){ const m=Math.floor(t/60), s=Math.floor(t%60); return m+':'+String(s).padStart(2,'0'); }
+
+let tailPolicy = "ring";
+
+/* ============================================================
+   FOLDER LOADING (File System Access API)
+   ============================================================ */
+async function pickFolder(i){
+  if(!fsaSupported){
+    toast("This browser can't open folders directly — use Chrome, Edge or Brave.");
+    return;
+  }
+  let dir;
+  try { dir = await window.showDirectoryPicker(); }
+  catch(e){ return; } // user cancelled
+  const t = tracks[i];
+  t.dirHandle = dir;
+  t.folderName = dir.name;
+  await scanFolder(i);
+}
+
+async function scanFolder(i){
+  const t = tracks[i];
+  if(!t.dirHandle) return;
+  const files = [];
+  try {
+    for await (const entry of t.dirHandle.values()){
+      if(entry.kind === 'file' && /\.wav$/i.test(entry.name)){
+        files.push({ name: entry.name, handle: entry });
+      }
+    }
+  } catch(e){ toast("Couldn't read that folder."); return; }
+  files.sort((a,b)=>a.name.localeCompare(b.name));
+  t.files = files;
+  t.count = files.length;
+  t.name = t.folderName;
+  // guess mode from average sample length after decode; default by folder name hint
+  if(/amb|drone|pad|atmos|field|texture/i.test(t.folderName)) t.mode="sustained";
+  // decode buffers
+  await loadBuffers(i);
+  // sensible defaults if freshly assigned
+  if(t.mode==="oneshot"){ t.trig="density"; } else { t.trig = t.trig==="density" ? "overlap" : t.trig; }
+  renderRow(i);
+  if(t.count===0) toast("No .wav files found in “"+t.folderName+"”.");
+}
+
+async function loadBuffers(i){
+  const t = tracks[i];
+  t.buffers.clear();
+  const ctx = audio();
+  let totalDur = 0, n = 0;
+  for(const f of t.files){
+    try {
+      const file = await f.handle.getFile();
+      const arr = await file.arrayBuffer();
+      const buf = await ctx.decodeAudioData(arr);
+      t.buffers.set(f.name, buf);
+      totalDur += buf.duration; n++;
+    } catch(e){ /* skip undecodable */ }
+  }
+  // auto-classify: if avg sample > 6s lean sustained, else oneshot (only if user hasn't forced)
+  if(n>0){
+    const avg = totalDur/n;
+    t.mode = avg > 6 ? "sustained" : "oneshot";
+    if(t.mode==="sustained" && t.trig==="density") t.trig="overlap";
+    if(t.mode==="oneshot") t.trig="density";
+  }
+}
+
+async function rescanAll(){
+  for(let i=0;i<NUM_TRACKS;i++){ if(tracks[i].dirHandle) await scanFolder(i); }
+  toast("Re-scanned folders.");
+}
+
+/* ============================================================
+   GENERATION — build a schedule (list of timed sample fires)
+   ============================================================ */
+function buildSchedule(t, totalDur, rng){
+  const sched = [];
+  if(t.count===0) return sched;
+  const names = [...t.buffers.keys()];
+  if(names.length===0) return sched;
+
+  if(t.mode==="oneshot"){
+    // density: N hits spread across duration, with a minimum-gap constraint to avoid mud
+    const n = Math.round(t.densityMin + rng()*(t.densityMax - t.densityMin));
+    let times = [];
+    let attempts = 0;
+    while(times.length < n && attempts < n*40){
+      attempts++;
+      const cand = rng()*totalDur;
+      if(times.every(x => Math.abs(x-cand) >= t.minGap)) times.push(cand);
+    }
+    times.sort((a,b)=>a-b);
+    for(const tm of times){
+      const name = names[Math.floor(rng()*names.length)];
+      sched.push({ time:tm, name, dur:(t.buffers.get(name)?.duration||0) });
+    }
+  } else {
+    // sustained: walk forward, each sample starts lenMin..lenMax after previous start (overlap if < sample length)
+    let cursor = 0;
+    // small random initial offset so layers don't all start at 0
+    cursor = rng()*Math.min(t.lenMin, 1.5);
+    let guard = 0;
+    while(cursor < totalDur && guard < 500){
+      guard++;
+      const name = names[Math.floor(rng()*names.length)];
+      const buf = t.buffers.get(name);
+      const dur = buf ? buf.duration : 0;
+      sched.push({ time:cursor, name, dur });
+      const step = t.lenMin + rng()*(t.lenMax - t.lenMin);
+      cursor += Math.max(0.1, step);
+    }
+  }
+  return sched;
+}
+
+function regenTrack(i, baseSeed){
+  const t = tracks[i];
+  if(t.lock && t.lockedSchedule){ t.schedule = t.lockedSchedule; return; }
+  const rng = makeRng(seedToInt(baseSeed + ":" + i + ":" + t.folderName));
+  t.schedule = buildSchedule(t, durSeconds(), rng);
+  if(t.schedule.length){ t.nowName = t.schedule[0].name; }
+}
+
+function regenAll(seedStr){
+  for(let i=0;i<NUM_TRACKS;i++) regenTrack(i, seedStr);
+}
+
+/* ============================================================
+   PLAYBACK — look-ahead scheduler (sample-accurate)
+   ============================================================ */
+let playing = false;
+let loopStartTime = 0;       // actx time when current loop iteration began
+let schedTimer = null;
+let firedThisLoop = [];      // per-track index pointer
+let headRAF = null;
+let activeVoices = 0;
+
+const LOOKAHEAD = 0.1;       // seconds of scheduling horizon
+const TICK = 25;             // ms between scheduler ticks
+
+function startPlayback(){
+  const ctx = audio();
+  if(ctx.state==='suspended') ctx.resume();
+  regenAll(masterSeedStr);
+  playing = true;
+  loopStartTime = ctx.currentTime + 0.08;
+  firedThisLoop = tracks.map(()=>0);
+  setLive("live");
+  setPlayBtn(true);
+  scheduleTick();
+  runHead();
+}
+
+function stopPlayback(){
+  playing = false;
+  clearTimeout(schedTimer);
+  cancelAnimationFrame(headRAF);
+  setLive("idle");
+  setPlayBtn(false);
+  document.getElementById('progfill').style.width='0%';
+  document.getElementById('ptime').textContent='';
+  tracks.forEach((t,i)=>rowEl(i)?.classList.remove('firing'));
+}
+
+function anySolo(){ return tracks.some(t=>t.solo); }
+
+function scheduleTick(){
+  if(!playing) return;
+  const ctx = audio();
+  const total = durSeconds();
+  const horizon = ctx.currentTime + LOOKAHEAD;
+  const solo = anySolo();
+
+  // loop boundary: when we've passed the end, restart the loop window
+  let loopElapsed = ctx.currentTime - loopStartTime;
+  if(loopElapsed >= total){
+    loopStartTime += total;
+    firedThisLoop = tracks.map(()=>0);
+    // re-roll non-locked tracks each loop? No — keep take stable across loops for auditioning.
+  }
+
+  for(let i=0;i<NUM_TRACKS;i++){
+    const t = tracks[i];
+    if(t.mute || (solo && !t.solo)) continue;
+    let ptr = firedThisLoop[i];
+    while(ptr < t.schedule.length){
+      const ev = t.schedule[ptr];
+      const when = loopStartTime + ev.time;
+      if(when < horizon){
+        if(when >= ctx.currentTime - 0.02){ playVoice(t, ev, when); }
+        ptr++;
+      } else break;
+    }
+    firedThisLoop[i] = ptr;
+  }
+  schedTimer = setTimeout(scheduleTick, TICK);
+}
+
+function playVoice(t, ev, when){
+  const ctx = audio();
+  const buf = t.buffers.get(ev.name);
+  if(!buf) return;
+
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  // pitch jitter via playbackRate (semitones)
+  if(t.pitch>0){
+    const semis = (Math.random()*2-1)*t.pitch;
+    src.playbackRate.value = Math.pow(2, semis/12);
+  }
+  // pan
+  const panner = ctx.createStereoPanner();
+  panner.pan.value = (Math.random()*2-1)*(t.pan/100);
+  // gain + click-free envelope
+  const g = ctx.createGain();
+  const peak = t.gain;
+  const dur = buf.duration / src.playbackRate.value;
+  const fade = Math.min(0.012, dur*0.25);     // ~12ms fades, scaled for tiny samples
+  g.gain.setValueAtTime(0, when);
+  g.gain.linearRampToValueAtTime(peak, when+fade);
+  g.gain.setValueAtTime(peak, Math.max(when+fade, when+dur-fade));
+  g.gain.linearRampToValueAtTime(0, when+dur);
+
+  src.connect(panner); panner.connect(g); g.connect(masterGain);
+  src.start(when);
+  src.stop(when+dur+0.02);
+
+  activeVoices++;
+  updatePoly();
+  src.onended = ()=>{ activeVoices=Math.max(0,activeVoices-1); updatePoly(); };
+
+  // visual flash timed to the audio fire
+  const lead = (when - ctx.currentTime)*1000;
+  setTimeout(()=>{
+    if(!playing) return;
+    flash(t.i);
+    const np = document.getElementById('np'+t.i);
+    if(np){ np.textContent = '▸ '+ev.name; t.nowName = ev.name; }
+  }, Math.max(0, lead));
+}
+
+function runHead(){
+  if(!playing) return;
+  const ctx = audio();
+  const total = durSeconds();
+  const el = (ctx.currentTime - loopStartTime);
+  const pct = Math.max(0, Math.min(100, (el/total)*100));
+  document.getElementById('progfill').style.width = pct+'%';
+  document.getElementById('ptime').textContent = fmt(Math.max(0,el))+' / '+durs[durIdx];
+  headRAF = requestAnimationFrame(runHead);
+}
+
+function flash(i){
+  const el = rowEl(i); if(!el) return;
+  el.classList.add('firing');
+  setTimeout(()=>el.classList.remove('firing'), 140);
+}
+function updatePoly(){ document.getElementById('poly').textContent = activeVoices+' voices'; }
+
+/* ============================================================
+   OFFLINE RENDER → WAV EXPORT
+   ============================================================ */
+async function doExport(){
+  if(rendering) return;
+  const hasAny = tracks.some(t=>t.count>0);
+  if(!hasAny){ toast("Assign at least one folder first."); return; }
+  if(playing) stopPlayback();
+  rendering = true;
+  const btn=document.getElementById('exportbtn'), lbl=document.getElementById('exportlbl');
+  const prog=document.getElementById('progress'), fill=document.getElementById('progfill'), ptime=document.getElementById('ptime');
+  btn.classList.add('rendering'); prog.classList.add('render'); setLive("rendering"); lbl.textContent="rendering";
+
+  const total = durSeconds();
+  // tail allowance
+  let tail = 0;
+  if(tailPolicy!=="cut"){
+    for(const t of tracks){ if(t.count===0) continue;
+      for(const ev of t.schedule){ tail = Math.max(tail, (ev.time+ev.dur)-total); } }
+    tail = Math.max(0, tail);
+    if(tailPolicy==="fade") tail = Math.min(tail, 2.5);
+  }
+  const renderLen = total + tail + 0.05;
+  const sr = 44100;
+  const off = new OfflineAudioContext(2, Math.ceil(renderLen*sr), sr);
+  const mg = off.createGain(); mg.gain.value=0.9; mg.connect(off.destination);
+
+  regenAll(masterSeedStr);
+  const solo = anySolo();
+  for(let i=0;i<NUM_TRACKS;i++){
+    const t = tracks[i];
+    if(t.count===0 || t.mute || (solo && !t.solo)) continue;
+    for(const ev of t.schedule){
+      const buf = t.buffers.get(ev.name); if(!buf) continue;
+      const when = ev.time;
+      if(tailPolicy==="cut" && when>=total) continue;
+      const src = off.createBufferSource(); src.buffer=buf;
+      if(t.pitch>0){ const s=(rngExport()*2-1)*t.pitch; src.playbackRate.value=Math.pow(2,s/12); }
+      const pan = off.createStereoPanner(); pan.pan.value=(rngExport()*2-1)*(t.pan/100);
+      const g = off.createGain();
+      const dur = buf.duration/src.playbackRate.value;
+      const fade = Math.min(0.012, dur*0.25);
+      g.gain.setValueAtTime(0,when); g.gain.linearRampToValueAtTime(t.gain,when+fade);
+      g.gain.setValueAtTime(t.gain, Math.max(when+fade, when+dur-fade));
+      g.gain.linearRampToValueAtTime(0, when+dur);
+      src.connect(pan); pan.connect(g); g.connect(mg);
+      src.start(when); src.stop(when+dur+0.02);
+    }
+  }
+  // master fade-out for 'fade' tail policy
+  if(tailPolicy==="fade"){
+    mg.gain.setValueAtTime(0.9, total);
+    mg.gain.linearRampToValueAtTime(0, total+Math.max(0.3,tail));
+  }
+
+  fill.style.width="40%"; ptime.textContent="rendering…";
+  let rendered;
+  try { rendered = await off.startRendering(); }
+  catch(e){ toast("Render failed."); rendering=false; btn.classList.remove('rendering'); prog.classList.remove('render'); setLive("idle"); lbl.textContent="export"; return; }
+  fill.style.width="80%"; ptime.textContent="encoding wav…";
+
+  const wav = audioBufferToWav(rendered);
+  const blob = new Blob([wav], {type:'audio/wav'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const stamp = new Date().toISOString().replace(/[-:T]/g,'').slice(0,14);
+  a.href=url; a.download="soundscape_"+stamp+".wav"; a.click();
+  setTimeout(()=>URL.revokeObjectURL(url), 4000);
+
+  fill.style.width="100%"; ptime.textContent="saved "+a.download; lbl.textContent="done ✓";
+  setTimeout(()=>{ btn.classList.remove('rendering'); prog.classList.remove('render');
+    fill.style.width="0%"; ptime.textContent=""; lbl.textContent="export"; setLive("idle"); rendering=false; }, 1800);
+}
+let rendering=false;
+let _exportRng=null;
+function rngExport(){ if(!_exportRng) _exportRng=makeRng(seedToInt(masterSeedStr+":export")); return _exportRng(); }
+
+/* PCM16 WAV encoder */
+function audioBufferToWav(buf){
+  const numCh=buf.numberOfChannels, len=buf.length, sr=buf.sampleRate;
+  const bytesPerSample=2, blockAlign=numCh*bytesPerSample;
+  const dataLen=len*blockAlign;
+  const ab=new ArrayBuffer(44+dataLen); const dv=new DataView(ab);
+  let o=0;
+  const ws=s=>{ for(let i=0;i<s.length;i++) dv.setUint8(o++,s.charCodeAt(i)); };
+  const w32=v=>{ dv.setUint32(o,v,true); o+=4; };
+  const w16=v=>{ dv.setUint16(o,v,true); o+=2; };
+  ws("RIFF"); w32(36+dataLen); ws("WAVE"); ws("fmt "); w32(16); w16(1); w16(numCh);
+  w32(sr); w32(sr*blockAlign); w16(blockAlign); w16(16); ws("data"); w32(dataLen);
+  const chans=[]; for(let c=0;c<numCh;c++) chans.push(buf.getChannelData(c));
+  for(let i=0;i<len;i++){ for(let c=0;c<numCh;c++){
+    let s=Math.max(-1,Math.min(1,chans[c][i])); dv.setInt16(o, s<0?s*0x8000:s*0x7FFF, true); o+=2; } }
+  return ab;
+}
+
+/* ============================================================
+   UI RENDERING
+   ============================================================ */
+const ICON = {
+  mute:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6M16 9l6 6"/></svg>`,
+  lock:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
+  roll:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8"/></svg>`,
+};
+
+function rowHTML(t,i){
+  const empty = t.count===0;
+  const modeTag = t.mode==="oneshot" ? "one-shot" : "sustained";
+  let trig;
+  if(t.mode==="oneshot"){
+    trig = `<div class="seg"><button class="on">density</button></div>
+      <div class="rangerow"><span class="lbl">${t.densityMin}–${t.densityMax} hits</span>
+      <input class="track-slim" type="range" min="1" max="24" value="${t.densityMax}"
+        oninput="setDensity(${i}, this.value)"><span class="val" id="dv${i}">max</span></div>`;
+  } else {
+    trig = `<div class="seg">
+        <button class="${t.trig==='overlap'?'on':''}" onclick="setTrig(${i},'overlap')">overlap</button>
+        <button class="${t.trig==='gap'?'on':''}" onclick="setTrig(${i},'gap')">gap</button></div>
+      <div class="rangerow"><span class="lbl">${t.lenMin.toFixed(1)}–${t.lenMax.toFixed(1)}s</span>
+      <input class="track-slim" type="range" min="1" max="30" value="${t.lenMax}"
+        oninput="setLen(${i}, this.value)"><span class="val">step</span></div>`;
+  }
+  return `<div class="row" id="row${i}">
+    <div class="cell-idx"><span class="num">${String(i+1).padStart(2,'0')}</span><span class="actdot"></span></div>
+    <div class="cell-pool">
+      <div class="pool-name" onclick="pickFolder(${i})">
+        <span class="folder">${empty?'':''}</span>${empty?'＋ assign folder':t.name}
+      </div>
+      <div class="pool-meta">
+        ${empty?'<span class="count">no pool</span>':`<span class="count">${t.count} samples</span>`}
+        ${empty?'':`<span class="tag" onclick="toggleMode(${i})" title="switch one-shot / sustained">${modeTag}</span>`}
+        <span class="nowplaying" id="np${i}">▸ ${t.nowName}</span>
+        ${empty?'':`<span class="pool-acts">
+          <span class="pa" onclick="event.stopPropagation();pickFolder(${i})" title="reassign">⟳</span>
+          <span class="pa" onclick="event.stopPropagation();clearPool(${i})" title="clear">×</span></span>`}
+      </div>
+    </div>
+    <div class="cell-trig">${trig}</div>
+    <div class="cell-knob"><span class="knob-lbl">jitter</span>
+      <span class="knob-val" onwheel="wheelAdj(event,${i},'pitch')" title="scroll to adjust">±${t.pitch}<small> st</small></span></div>
+    <div class="cell-knob"><span class="knob-lbl">spread</span>
+      <span class="knob-val" onwheel="wheelAdj(event,${i},'pan')" title="scroll to adjust">±${t.pan}<small> %</small></span></div>
+    <div class="cell-gain">
+      <input class="track-slim" type="range" min="0" max="100" value="${Math.round(t.gain*100)}" oninput="setGain(${i},this.value)">
+      <div class="meter"><i id="meter${i}" style="width:${Math.round(t.gain*100)}%"></i></div></div>
+    <div class="cell-ctl">
+      <div class="ctl mute ${t.mute?'on':''}" onclick="toggle(${i},'mute')" title="mute">${ICON.mute}</div>
+      <div class="ctl solo ${t.solo?'on':''}" onclick="toggle(${i},'solo')" title="solo">S</div>
+      <div class="ctl lock ${t.lock?'on':''}" onclick="toggle(${i},'lock')" title="lock layer">${ICON.lock}</div>
+      <div class="ctl reroll" onclick="reroll(${i})" title="re-roll layer">${ICON.roll}</div>
+    </div></div>`;
+}
+
+function renderAll(){ document.getElementById('rows').innerHTML = tracks.map(rowHTML).join(''); }
+function renderRow(i){
+  const tmp=document.createElement('div'); tmp.innerHTML=rowHTML(tracks[i],i).trim();
+  rowEl(i).replaceWith(tmp.firstChild);
+}
+function rowEl(i){ return document.getElementById('row'+i); }
+
+/* ---------- control handlers ---------- */
+function toggle(i,key){
+  const t=tracks[i]; t[key]=!t[key];
+  if(key==='lock'){
+    if(t.lock){ t.lockedSchedule = t.schedule.slice(); }
+    else { t.lockedSchedule = null; }
+  }
+  const el=rowEl(i), btn=el.querySelector('.ctl.'+key);
+  btn.classList.toggle('on', t[key]);
+  el.classList.toggle('muted', t.mute);
+  el.classList.toggle('locked', t.lock);
+  el.classList.toggle('soloed', t.solo);
+}
+function setGain(i,v){ tracks[i].gain=v/100; document.getElementById('meter'+i).style.width=v+'%'; }
+function setDensity(i,v){ tracks[i].densityMax=+v; tracks[i].densityMin=Math.max(1,Math.round(v*0.4)); renderRow(i); if(playing) reroll(i,true); }
+function setLen(i,v){ tracks[i].lenMax=+v; tracks[i].lenMin=Math.max(0.3, v*0.45); renderRow(i); if(playing) reroll(i,true); }
+function setTrig(i,mode){ tracks[i].trig=mode; renderRow(i); if(playing) reroll(i,true); }
+function toggleMode(i){ const t=tracks[i]; t.mode = t.mode==="oneshot"?"sustained":"oneshot";
+  if(t.mode==="sustained" && t.trig==="density") t.trig="overlap"; if(t.mode==="oneshot") t.trig="density";
+  renderRow(i); if(playing) reroll(i,true); }
+function wheelAdj(e,i,key){ e.preventDefault(); const t=tracks[i]; const d=e.deltaY<0?1:-1;
+  if(key==='pitch') t.pitch=Math.max(0,Math.min(12,t.pitch+d));
+  else t.pan=Math.max(0,Math.min(100,t.pan+d*5));
+  renderRow(i); }
+
+function reroll(i, quiet){
+  const t=tracks[i];
+  if(t.lock || t.count===0) return;
+  const rng = makeRng((seedToInt(masterSeedStr+":"+i+":"+t.folderName) ^ (Date.now()>>>0)) >>> 0);
+  t.schedule = buildSchedule(t, durSeconds(), rng);
+  if(t.schedule.length) t.nowName = t.schedule[0].name;
+  if(playing){ firedThisLoop[i]=0; } // let new schedule fire from current loop window
+  if(!quiet) flash(i);
+  renderRow(i);
+}
+function rerollAll(){ newSeed(); for(let i=0;i<NUM_TRACKS;i++){ if(!tracks[i].lock) reroll(i,true);} if(playing){ firedThisLoop=tracks.map(()=>0);} }
+
+function clearPool(i){
+  const t=tracks[i];
+  if(t.lock){ toast("Unlock the track before clearing its pool."); return; }
+  t.dirHandle=null; t.files=[]; t.buffers.clear(); t.count=0;
+  t.name="—"; t.folderName="empty"; t.schedule=[]; t.nowName="";
+  renderRow(i);
+}
+
+/* ---------- master controls ---------- */
+function bumpDur(d){ durIdx=Math.max(0,Math.min(durs.length-1,durIdx+d));
+  document.getElementById('dur').textContent=durs[durIdx];
+  if(playing){ regenAll(masterSeedStr); firedThisLoop=tracks.map(()=>0); loopStartTime=audio().currentTime+0.05; } }
+function segPick(b){ [...b.parentElement.children].forEach(x=>x.classList.remove('on')); b.classList.add('on'); tailPolicy=b.dataset.tail; }
+function newSeed(){ const c="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let s="";
+  for(let k=0;k<3;k++) s+=c[Math.floor(Math.random()*c.length)]; s+="-";
+  for(let k=0;k<3;k++) s+=c[Math.floor(Math.random()*c.length)];
+  masterSeedStr=s; _exportRng=null; document.getElementById('seed').textContent=s; }
+
+function togglePlay(){ if(rendering) return; if(playing) stopPlayback(); else startPlayback(); }
+function setPlayBtn(on){
+  document.getElementById('playbtn').classList.toggle('playing',on);
+  document.getElementById('playicon').innerHTML = on
+    ? '<rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/>'
+    : '<path d="M7 5l12 7-12 7z"/>';
+  document.getElementById('playlbl').textContent = on?'stop':'play';
+}
+function setLive(s){ const l=document.getElementById('livelbl'); l.textContent=s; l.classList.toggle('live', s!=='idle'); }
+
+/* ---------- toast ---------- */
+let toastTimer=null;
+function toast(msg){ const el=document.getElementById('toast'); el.innerHTML=msg; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>el.classList.remove('show'), 3200); }
+
+/* ---------- boot ---------- */
+function enterApp(){
+  document.getElementById('veil').classList.add('hidden');
+  audio(); // create context on user gesture
+  if(!fsaSupported) toast("Heads up: this browser can't open folders directly. Chrome, Edge or Brave recommended.");
+}
+document.getElementById('addrow').onclick = rescanAll;
+renderAll();
+newSeed();
+</script>
+</body>
+</html>
