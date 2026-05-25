@@ -82,6 +82,15 @@
     display:inline-flex; align-items:center; justify-content:center; }
   .pool-acts .pa:hover { color:var(--accent); border-color:var(--accent-dim); }
 
+  /* hit map — read-only view of where samples fire across the composition */
+  .hitmap { position:relative; height:5px; margin-top:7px; background:var(--line-soft);
+    border-radius:2px; overflow:hidden; width:100%; max-width:280px; }
+  .hitmap i { position:absolute; top:0; bottom:0; }
+  .hitmap .hm-hit { background:var(--accent); opacity:.75; border-radius:1px; }
+  .hitmap .hm-bar { background:linear-gradient(90deg, var(--accent), var(--accent-dim));
+    opacity:.45; border-radius:1px; }
+  .row.locked .hitmap .hm-hit, .row.locked .hitmap .hm-bar { background:var(--lock); }
+
   .cell-trig { padding:0 8px; }
   .seg { display:flex; border:1px solid var(--line); border-radius:var(--radius);
     overflow:hidden; width:fit-content; margin-bottom:7px; }
@@ -360,6 +369,7 @@ async function scanFolder(i){
   await loadBuffers(i);
   // sensible defaults if freshly assigned
   if(t.mode==="oneshot"){ t.trig="density"; } else { t.trig = t.trig==="density" ? "overlap" : t.trig; }
+  regenTrack(i, masterSeedStr);   // build an initial take so the hit map renders right away
   renderRow(i);
   if(t.count===0) toast("No .wav files found in “"+t.folderName+"”.");
 }
@@ -456,6 +466,7 @@ let schedTimer = null;
 let firedThisLoop = [];      // per-track index pointer
 let headRAF = null;
 let activeVoices = 0;
+const liveVoices = new Set();   // {src, g, end} for currently-scheduled voices
 
 const LOOKAHEAD = 0.1;       // seconds of scheduling horizon
 const TICK = 25;             // ms between scheduler ticks
@@ -464,6 +475,7 @@ function startPlayback(){
   const ctx = audio();
   if(ctx.state==='suspended') ctx.resume();
   regenAll(masterSeedStr);
+  refreshHitmaps();
   playing = true;
   loopStartTime = ctx.currentTime + 0.08;
   firedThisLoop = tracks.map(()=>0);
@@ -482,6 +494,22 @@ function stopPlayback(){
   document.getElementById('progfill').style.width='0%';
   document.getElementById('ptime').textContent='';
   tracks.forEach((t,i)=>rowEl(i)?.classList.remove('firing'));
+
+  // fast fade-out of anything currently sounding: "stop means stop" without a click
+  const ctx = audio();
+  const now = ctx.currentTime;
+  const FADE = 0.08; // 80ms
+  liveVoices.forEach(v=>{
+    try {
+      v.g.gain.cancelScheduledValues(now);
+      v.g.gain.setValueAtTime(v.g.gain.value, now);
+      v.g.gain.linearRampToValueAtTime(0, now+FADE);
+      v.src.stop(now+FADE+0.01);
+    } catch(e){}
+  });
+  liveVoices.clear();
+  activeVoices = 0;
+  updatePoly();
 }
 
 function anySolo(){ return tracks.some(t=>t.solo); }
@@ -492,14 +520,6 @@ function scheduleTick(){
   const total = durSeconds();
   const horizon = ctx.currentTime + LOOKAHEAD;
   const solo = anySolo();
-
-  // loop boundary: when we've passed the end, restart the loop window
-  let loopElapsed = ctx.currentTime - loopStartTime;
-  if(loopElapsed >= total){
-    loopStartTime += total;
-    firedThisLoop = tracks.map(()=>0);
-    // re-roll non-locked tracks each loop? No — keep take stable across loops for auditioning.
-  }
 
   for(let i=0;i<NUM_TRACKS;i++){
     const t = tracks[i];
@@ -515,7 +535,32 @@ function scheduleTick(){
     }
     firedThisLoop[i] = ptr;
   }
+
+  // end of composition: stop scheduling once we're past the end + any sounding tail
+  const elapsed = ctx.currentTime - loopStartTime;
+  const allFired = firedThisLoop.every((p,i)=>p >= tracks[i].schedule.length);
+  if(elapsed >= total && allFired){
+    // let already-scheduled tails ring out; finish when nothing is sounding
+    if(activeVoices <= 0 || tailPolicy==="cut"){
+      finishPlayback();
+      return;
+    }
+  }
   schedTimer = setTimeout(scheduleTick, TICK);
+}
+
+// natural end — composition completed, distinct from user pressing stop
+function finishPlayback(){
+  playing = false;
+  clearTimeout(schedTimer);
+  cancelAnimationFrame(headRAF);
+  setLive("idle");
+  setPlayBtn(false);
+  document.getElementById('progfill').style.width='100%';
+  document.getElementById('ptime').textContent='done · '+durs[durIdx];
+  tracks.forEach((t,i)=>rowEl(i)?.classList.remove('firing'));
+  setTimeout(()=>{ if(!playing){ document.getElementById('progfill').style.width='0%';
+    document.getElementById('ptime').textContent=''; } }, 1200);
 }
 
 function playVoice(t, ev, when){
@@ -547,9 +592,11 @@ function playVoice(t, ev, when){
   src.start(when);
   src.stop(when+dur+0.02);
 
+  const voice = { src, g, end: when+dur+0.02 };
+  liveVoices.add(voice);
   activeVoices++;
   updatePoly();
-  src.onended = ()=>{ activeVoices=Math.max(0,activeVoices-1); updatePoly(); };
+  src.onended = ()=>{ liveVoices.delete(voice); activeVoices=Math.max(0,activeVoices-1); updatePoly(); };
 
   // visual flash timed to the audio fire
   const lead = (when - ctx.currentTime)*1000;
@@ -701,34 +748,51 @@ function rowHTML(t,i){
         oninput="setLen(${i}, this.value)"><span class="val">step</span></div>`;
   }
   return `<div class="row" id="row${i}">
-    <div class="cell-idx"><span class="num">${String(i+1).padStart(2,'0')}</span><span class="actdot"></span></div>
+    <div class="cell-idx"><span class="num">${String(i+1).padStart(2,'0')}</span>
+      <span class="actdot" title="lights up when this track fires a sample"></span></div>
     <div class="cell-pool">
-      <div class="pool-name" onclick="pickFolder(${i})">
+      <div class="pool-name" onclick="pickFolder(${i})" title="${empty?'click to choose a folder of .wav samples for this track':'sample pool — click to reassign the folder'}">
         <span class="folder">${empty?'':''}</span>${empty?'＋ assign folder':t.name}
       </div>
       <div class="pool-meta">
-        ${empty?'<span class="count">no pool</span>':`<span class="count">${t.count} samples</span>`}
-        ${empty?'':`<span class="tag" onclick="toggleMode(${i})" title="switch one-shot / sustained">${modeTag}</span>`}
-        <span class="nowplaying" id="np${i}">▸ ${t.nowName}</span>
+        ${empty?'<span class="count">no pool</span>':`<span class="count" title="number of .wav files found in the folder">${t.count} samples</span>`}
+        ${empty?'':`<span class="tag" onclick="toggleMode(${i})" title="playback mode — click to switch. one-shot = short samples fired as hits; sustained = long samples that overlap into a bed">${modeTag}</span>`}
+        <span class="nowplaying" id="np${i}" title="the sample currently sounding on this track">▸ ${t.nowName}</span>
         ${empty?'':`<span class="pool-acts">
-          <span class="pa" onclick="event.stopPropagation();pickFolder(${i})" title="reassign">⟳</span>
-          <span class="pa" onclick="event.stopPropagation();clearPool(${i})" title="clear">×</span></span>`}
+          <span class="pa" onclick="event.stopPropagation();pickFolder(${i})" title="reassign this track to a different folder">⟳</span>
+          <span class="pa" onclick="event.stopPropagation();clearPool(${i})" title="clear this track's pool (track must be unlocked)">×</span></span>`}
       </div>
+      <div class="hitmap" id="hitmap${i}" title="when samples fire across the composition — each mark is one sample">${hitmapHTML(t)}</div>
     </div>
-    <div class="cell-trig">${trig}</div>
+    <div class="cell-trig" title="${t.mode==='oneshot'?'density — how many sample hits fire across the whole composition':'how the next sample starts relative to the last: overlap (before the previous ends) or gap (after a pause)'}">${trig}</div>
     <div class="cell-knob"><span class="knob-lbl">jitter</span>
-      <span class="knob-val" onwheel="wheelAdj(event,${i},'pitch')" title="scroll to adjust">±${t.pitch}<small> st</small></span></div>
+      <span class="knob-val" onwheel="wheelAdj(event,${i},'pitch')" title="random pitch variation per fire, in semitones — scroll to adjust. higher = more variety from the same samples">±${t.pitch}<small> st</small></span></div>
     <div class="cell-knob"><span class="knob-lbl">spread</span>
-      <span class="knob-val" onwheel="wheelAdj(event,${i},'pan')" title="scroll to adjust">±${t.pan}<small> %</small></span></div>
+      <span class="knob-val" onwheel="wheelAdj(event,${i},'pan')" title="random stereo placement per fire — scroll to adjust. 0 = centred, 100 = hard left/right">±${t.pan}<small> %</small></span></div>
     <div class="cell-gain">
-      <input class="track-slim" type="range" min="0" max="100" value="${Math.round(t.gain*100)}" oninput="setGain(${i},this.value)">
+      <input class="track-slim" type="range" min="0" max="100" value="${Math.round(t.gain*100)}" oninput="setGain(${i},this.value)" title="track volume">
       <div class="meter"><i id="meter${i}" style="width:${Math.round(t.gain*100)}%"></i></div></div>
     <div class="cell-ctl">
-      <div class="ctl mute ${t.mute?'on':''}" onclick="toggle(${i},'mute')" title="mute">${ICON.mute}</div>
-      <div class="ctl solo ${t.solo?'on':''}" onclick="toggle(${i},'solo')" title="solo">S</div>
-      <div class="ctl lock ${t.lock?'on':''}" onclick="toggle(${i},'lock')" title="lock layer">${ICON.lock}</div>
-      <div class="ctl reroll" onclick="reroll(${i})" title="re-roll layer">${ICON.roll}</div>
+      <div class="ctl mute ${t.mute?'on':''}" onclick="toggle(${i},'mute')" title="mute — silence this track">${ICON.mute}</div>
+      <div class="ctl solo ${t.solo?'on':''}" onclick="toggle(${i},'solo')" title="solo — play only soloed tracks">S</div>
+      <div class="ctl lock ${t.lock?'on':''}" onclick="toggle(${i},'lock')" title="lock — freeze this track's take so re-roll won't change it">${ICON.lock}</div>
+      <div class="ctl reroll" onclick="reroll(${i})" title="re-roll — generate a new random take for just this track">${ICON.roll}</div>
     </div></div>`;
+}
+
+// per-track hit map: marks showing where each sample fires across the composition
+function hitmapHTML(t){
+  if(t.count===0 || !t.schedule || t.schedule.length===0) return '';
+  const total = durSeconds();
+  let marks = '';
+  for(const ev of t.schedule){
+    const left = Math.max(0, Math.min(100, (ev.time/total)*100));
+    // width represents sample length as a fraction of the composition (capped so tiny hits stay visible)
+    const w = Math.max(1.2, Math.min(100-left, (ev.dur/total)*100));
+    const cls = t.mode==='sustained' ? 'hm-bar' : 'hm-hit';
+    marks += `<i class="${cls}" style="left:${left}%;width:${w}%"></i>`;
+  }
+  return marks;
 }
 
 function renderAll(){ document.getElementById('rows').innerHTML = tracks.map(rowHTML).join(''); }
@@ -737,6 +801,14 @@ function renderRow(i){
   rowEl(i).replaceWith(tmp.firstChild);
 }
 function rowEl(i){ return document.getElementById('row'+i); }
+
+// refresh just the hit maps (after regenAll / duration change) without rebuilding rows
+function refreshHitmaps(){
+  for(let i=0;i<NUM_TRACKS;i++){
+    const hm = document.getElementById('hitmap'+i);
+    if(hm) hm.innerHTML = hitmapHTML(tracks[i]);
+  }
+}
 
 /* ---------- control handlers ---------- */
 function toggle(i,key){
@@ -752,12 +824,12 @@ function toggle(i,key){
   el.classList.toggle('soloed', t.solo);
 }
 function setGain(i,v){ tracks[i].gain=v/100; document.getElementById('meter'+i).style.width=v+'%'; }
-function setDensity(i,v){ tracks[i].densityMax=+v; tracks[i].densityMin=Math.max(1,Math.round(v*0.4)); renderRow(i); if(playing) reroll(i,true); }
-function setLen(i,v){ tracks[i].lenMax=+v; tracks[i].lenMin=Math.max(0.3, v*0.45); renderRow(i); if(playing) reroll(i,true); }
-function setTrig(i,mode){ tracks[i].trig=mode; renderRow(i); if(playing) reroll(i,true); }
+function setDensity(i,v){ tracks[i].densityMax=+v; tracks[i].densityMin=Math.max(1,Math.round(v*0.4)); reroll(i,true); }
+function setLen(i,v){ tracks[i].lenMax=+v; tracks[i].lenMin=Math.max(0.3, v*0.45); reroll(i,true); }
+function setTrig(i,mode){ tracks[i].trig=mode; reroll(i,true); }
 function toggleMode(i){ const t=tracks[i]; t.mode = t.mode==="oneshot"?"sustained":"oneshot";
   if(t.mode==="sustained" && t.trig==="density") t.trig="overlap"; if(t.mode==="oneshot") t.trig="density";
-  renderRow(i); if(playing) reroll(i,true); }
+  reroll(i,true); }
 function wheelAdj(e,i,key){ e.preventDefault(); const t=tracks[i]; const d=e.deltaY<0?1:-1;
   if(key==='pitch') t.pitch=Math.max(0,Math.min(12,t.pitch+d));
   else t.pan=Math.max(0,Math.min(100,t.pan+d*5));
@@ -765,11 +837,12 @@ function wheelAdj(e,i,key){ e.preventDefault(); const t=tracks[i]; const d=e.del
 
 function reroll(i, quiet){
   const t=tracks[i];
-  if(t.lock || t.count===0) return;
+  if(t.count===0) return;
+  if(t.lock){ if(!quiet) toast("Track is locked — unlock to re-roll."); return; }
   const rng = makeRng((seedToInt(masterSeedStr+":"+i+":"+t.folderName) ^ (Date.now()>>>0)) >>> 0);
   t.schedule = buildSchedule(t, durSeconds(), rng);
   if(t.schedule.length) t.nowName = t.schedule[0].name;
-  if(playing){ firedThisLoop[i]=0; } // let new schedule fire from current loop window
+  if(playing){ firedThisLoop[i]=0; } // let new schedule fire from the current play window
   if(!quiet) flash(i);
   renderRow(i);
 }
@@ -786,7 +859,8 @@ function clearPool(i){
 /* ---------- master controls ---------- */
 function bumpDur(d){ durIdx=Math.max(0,Math.min(durs.length-1,durIdx+d));
   document.getElementById('dur').textContent=durs[durIdx];
-  if(playing){ regenAll(masterSeedStr); firedThisLoop=tracks.map(()=>0); loopStartTime=audio().currentTime+0.05; } }
+  regenAll(masterSeedStr); refreshHitmaps();
+  if(playing){ firedThisLoop=tracks.map(()=>0); loopStartTime=audio().currentTime+0.05; } }
 function segPick(b){ [...b.parentElement.children].forEach(x=>x.classList.remove('on')); b.classList.add('on'); tailPolicy=b.dataset.tail; }
 function newSeed(){ const c="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let s="";
   for(let k=0;k<3;k++) s+=c[Math.floor(Math.random()*c.length)]; s+="-";
