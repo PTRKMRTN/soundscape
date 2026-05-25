@@ -156,6 +156,11 @@
     letter-spacing:1px; display:flex; align-items:center; gap:10px; }
   .seed-box .dice { color:var(--txt-faint); cursor:pointer; }
   .seed-box .dice:hover { color:var(--accent); }
+  .vu { width:120px; height:10px; background:var(--panel-2); border:1px solid var(--line);
+    border-radius:2px; overflow:hidden; position:relative; }
+  .vu > i { position:absolute; left:0; top:0; bottom:0; width:0%;
+    background:linear-gradient(90deg, var(--solo) 0%, var(--solo) 55%, var(--lock) 78%, var(--accent) 100%);
+    transition:width .05s linear; }
   .btn-major { border:1px solid var(--line); background:var(--panel-2); color:var(--txt);
     font-family:'Space Mono',monospace; font-weight:700; font-size:11px; letter-spacing:1.5px;
     text-transform:uppercase; padding:11px 18px; border-radius:var(--radius); cursor:pointer;
@@ -235,6 +240,10 @@
       <span class="m-lbl">master seed</span>
       <div class="seed-box"><span id="seed">A7K-2F9</span><span class="dice" onclick="newSeed()" title="new seed">⟳</span></div>
     </div>
+    <div class="m-group" title="master output level">
+      <span class="m-lbl">level</span>
+      <div class="vu"><i id="vufill"></i></div>
+    </div>
     <div class="m-spacer"></div>
     <button class="btn-major reroll-all" onclick="rerollAll()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
@@ -273,11 +282,17 @@ const fsaSupported = ('showDirectoryPicker' in window);
 
 let actx = null;            // AudioContext (created on first gesture)
 let masterGain = null;
+let analyser = null;
+let vuData = null;
 function audio(){
   if(!actx){
     actx = new (window.AudioContext || window.webkitAudioContext)();
     masterGain = actx.createGain();
     masterGain.gain.value = 0.9;
+    analyser = actx.createAnalyser();
+    analyser.fftSize = 256;
+    vuData = new Uint8Array(analyser.fftSize);
+    masterGain.connect(analyser);
     masterGain.connect(actx.destination);
   }
   return actx;
@@ -325,9 +340,11 @@ let masterSeedStr = "A7K-2F9";
 
 /* ---------- duration ---------- */
 let durIdx = 2;
-const durs = ["0:06","0:08","0:12","0:20","0:45","1:30","3:00"];
-function durSeconds(){ const [m,s]=durs[durIdx].split(':').map(Number); return m*60+s; }
-function fmt(t){ const m=Math.floor(t/60), s=Math.floor(t%60); return m+':'+String(s).padStart(2,'0'); }
+const durs = ["0:06","0:08","0:12","0:20","0:30","0:45","1:00","1:30","3:00","5:00","10:00","15:00","30:00","1:00:00","2:00:00"];
+function durSeconds(){ const p=durs[durIdx].split(':').map(Number);
+  return p.length===3 ? p[0]*3600+p[1]*60+p[2] : p[0]*60+p[1]; }
+function fmt(t){ t=Math.max(0,t); const h=Math.floor(t/3600), m=Math.floor((t%3600)/60), s=Math.floor(t%60);
+  return h>0 ? h+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0') : m+':'+String(s).padStart(2,'0'); }
 
 let tailPolicy = "ring";
 
@@ -481,6 +498,18 @@ function startPlayback(){
   firedThisLoop = tracks.map(()=>0);
   setLive("live");
   setPlayBtn(true);
+
+  // master fade for 'fade' policy: ramp to silence completing exactly AT the duration
+  const total = durSeconds();
+  masterGain.gain.cancelScheduledValues(ctx.currentTime);
+  masterGain.gain.setValueAtTime(0.9, ctx.currentTime);
+  if(tailPolicy==="fade"){
+    const fadeStart = loopStartTime + Math.max(0, total - FADE_OUT);
+    const fadeEnd = loopStartTime + total;
+    masterGain.gain.setValueAtTime(0.9, fadeStart);
+    masterGain.gain.linearRampToValueAtTime(0.0001, fadeEnd);
+  }
+
   scheduleTick();
   runHead();
 }
@@ -493,6 +522,7 @@ function stopPlayback(){
   setPlayBtn(false);
   document.getElementById('progfill').style.width='0%';
   document.getElementById('ptime').textContent='';
+  const vf=document.getElementById('vufill'); if(vf) vf.style.width='0%'; vuPeak=0;
   tracks.forEach((t,i)=>rowEl(i)?.classList.remove('firing'));
 
   // fast fade-out of anything currently sounding: "stop means stop" without a click
@@ -510,6 +540,9 @@ function stopPlayback(){
   liveVoices.clear();
   activeVoices = 0;
   updatePoly();
+  // restore master gain (a fade policy may have ramped it down)
+  masterGain.gain.cancelScheduledValues(ctx.currentTime+FADE+0.02);
+  masterGain.gain.setValueAtTime(0.9, ctx.currentTime+FADE+0.02);
 }
 
 function anySolo(){ return tracks.some(t=>t.solo); }
@@ -556,8 +589,21 @@ function finishPlayback(){
   cancelAnimationFrame(headRAF);
   setLive("idle");
   setPlayBtn(false);
+  const ctx = audio();
+  // 'cut' ends hard at duration: fast-fade anything still sounding
+  if(tailPolicy==="cut"){
+    const now = ctx.currentTime;
+    liveVoices.forEach(v=>{ try{ v.g.gain.cancelScheduledValues(now);
+      v.g.gain.setValueAtTime(v.g.gain.value, now);
+      v.g.gain.linearRampToValueAtTime(0, now+0.03); v.src.stop(now+0.04);}catch(e){} });
+    liveVoices.clear(); activeVoices=0; updatePoly();
+  }
+  // restore master gain in case 'fade' left it down
+  masterGain.gain.cancelScheduledValues(ctx.currentTime);
+  masterGain.gain.setValueAtTime(0.9, ctx.currentTime);
   document.getElementById('progfill').style.width='100%';
   document.getElementById('ptime').textContent='done · '+durs[durIdx];
+  const vf=document.getElementById('vufill'); if(vf) vf.style.width='0%'; vuPeak=0;
   tracks.forEach((t,i)=>rowEl(i)?.classList.remove('firing'));
   setTimeout(()=>{ if(!playing){ document.getElementById('progfill').style.width='0%';
     document.getElementById('ptime').textContent=''; } }, 1200);
@@ -615,8 +661,21 @@ function runHead(){
   const el = (ctx.currentTime - loopStartTime);
   const pct = Math.max(0, Math.min(100, (el/total)*100));
   document.getElementById('progfill').style.width = pct+'%';
-  document.getElementById('ptime').textContent = fmt(Math.max(0,el))+' / '+durs[durIdx];
+  document.getElementById('ptime').textContent = fmt(Math.max(0,el))+' / '+fmt(total);
+  updateVU();
   headRAF = requestAnimationFrame(runHead);
+}
+
+let vuPeak = 0;
+function updateVU(){
+  if(!analyser) return;
+  analyser.getByteTimeDomainData(vuData);
+  let sum=0;
+  for(let i=0;i<vuData.length;i++){ const v=(vuData[i]-128)/128; sum+=v*v; }
+  const rms = Math.sqrt(sum/vuData.length);
+  const level = Math.min(1, rms*1.8);          // scale RMS to a usable bar range
+  vuPeak = Math.max(level, vuPeak*0.88);        // fast attack, gentle decay
+  const fill=document.getElementById('vufill'); if(fill) fill.style.width=(vuPeak*100)+'%';
 }
 
 function flash(i){
@@ -627,8 +686,11 @@ function flash(i){
 function updatePoly(){ document.getElementById('poly').textContent = activeVoices+' voices'; }
 
 /* ============================================================
-   OFFLINE RENDER → WAV EXPORT
+   OFFLINE RENDER → WAV EXPORT  (chunked / streaming for long-form)
    ============================================================ */
+const FADE_OUT = 2.5;        // seconds — master fade for 'fade' policy, completes AT duration
+const CHUNK_SECONDS = 20;    // render window per pass — keeps peak memory flat
+
 async function doExport(){
   if(rendering) return;
   const hasAny = tracks.some(t=>t.count>0);
@@ -639,86 +701,147 @@ async function doExport(){
   const prog=document.getElementById('progress'), fill=document.getElementById('progfill'), ptime=document.getElementById('ptime');
   btn.classList.add('rendering'); prog.classList.add('render'); setLive("rendering"); lbl.textContent="rendering";
 
+  const sr = 44100;
   const total = durSeconds();
-  // tail allowance
+  regenAll(masterSeedStr);
+  _exportRng = null; // reset deterministic export rng
+
+  // tail allowance (only 'ring' extends beyond duration; 'fade' lands at duration; 'cut' stops at duration)
   let tail = 0;
-  if(tailPolicy!=="cut"){
+  if(tailPolicy==="ring"){
     for(const t of tracks){ if(t.count===0) continue;
       for(const ev of t.schedule){ tail = Math.max(tail, (ev.time+ev.dur)-total); } }
-    tail = Math.max(0, tail);
-    if(tailPolicy==="fade") tail = Math.min(tail, 2.5);
+    tail = Math.max(0, Math.min(tail, 30)); // sane cap
   }
   const renderLen = total + tail + 0.05;
-  const sr = 44100;
-  const off = new OfflineAudioContext(2, Math.ceil(renderLen*sr), sr);
-  const mg = off.createGain(); mg.gain.value=0.9; mg.connect(off.destination);
+  const totalFrames = Math.ceil(renderLen*sr);
 
-  regenAll(masterSeedStr);
+  // pre-resolve per-fire pitch/pan once so chunks line up deterministically
   const solo = anySolo();
+  const fires = []; // {buf, when, rate, pan, gain}
   for(let i=0;i<NUM_TRACKS;i++){
     const t = tracks[i];
     if(t.count===0 || t.mute || (solo && !t.solo)) continue;
     for(const ev of t.schedule){
       const buf = t.buffers.get(ev.name); if(!buf) continue;
-      const when = ev.time;
-      if(tailPolicy==="cut" && when>=total) continue;
-      const src = off.createBufferSource(); src.buffer=buf;
-      if(t.pitch>0){ const s=(rngExport()*2-1)*t.pitch; src.playbackRate.value=Math.pow(2,s/12); }
-      const pan = off.createStereoPanner(); pan.pan.value=(rngExport()*2-1)*(t.pan/100);
-      const g = off.createGain();
-      const dur = buf.duration/src.playbackRate.value;
-      const fade = Math.min(0.012, dur*0.25);
-      g.gain.setValueAtTime(0,when); g.gain.linearRampToValueAtTime(t.gain,when+fade);
-      g.gain.setValueAtTime(t.gain, Math.max(when+fade, when+dur-fade));
-      g.gain.linearRampToValueAtTime(0, when+dur);
-      src.connect(pan); pan.connect(g); g.connect(mg);
-      src.start(when); src.stop(when+dur+0.02);
+      if(tailPolicy==="cut" && ev.time>=total) continue;
+      const rate = t.pitch>0 ? Math.pow(2, ((rngExport()*2-1)*t.pitch)/12) : 1;
+      const pan = (rngExport()*2-1)*(t.pan/100);
+      fires.push({ buf, when:ev.time, rate, pan, gain:t.gain });
     }
   }
-  // master fade-out for 'fade' tail policy
-  if(tailPolicy==="fade"){
-    mg.gain.setValueAtTime(0.9, total);
-    mg.gain.linearRampToValueAtTime(0, total+Math.max(0.3,tail));
+
+  // output PCM16 buffer (interleaved stereo). ~half the size of float; flat across the whole render.
+  const blockAlign = 4; // 2ch * 16-bit
+  const dataLen = totalFrames * blockAlign;
+  let out;
+  try { out = new Uint8Array(44 + dataLen); }
+  catch(e){ toast("That duration is too large for the browser to export in one file."); return endExport(); }
+  writeWavHeader(out, totalFrames, sr, 2);
+  const dv = new DataView(out.buffer);
+
+  // render chunk by chunk
+  const chunkFrames = CHUNK_SECONDS*sr;
+  const numChunks = Math.ceil(totalFrames/chunkFrames);
+  try {
+    for(let c=0; c<numChunks; c++){
+      const startF = c*chunkFrames;
+      const endF = Math.min(totalFrames, startF+chunkFrames);
+      const chunkLen = endF-startF;
+      const startT = startF/sr;
+      const endT = endF/sr;
+
+      const off = new OfflineAudioContext(2, chunkLen, sr);
+      const mg = off.createGain(); mg.connect(off.destination);
+
+      // master fade: ramp 0.9 → 0 finishing exactly AT `total` (the fix)
+      if(tailPolicy==="fade"){
+        const fadeStart = Math.max(0, total - FADE_OUT);
+        // express the fade within this chunk's local timeline (chunk starts at startT)
+        const lvlAt = tt => tt<=fadeStart ? 0.9 : (tt>=total ? 0 : 0.9*(1-(tt-fadeStart)/(total-fadeStart)));
+        mg.gain.setValueAtTime(lvlAt(startT), 0);
+        if(total>startT && fadeStart<endT){
+          if(fadeStart>startT) mg.gain.setValueAtTime(0.9, fadeStart-startT);
+          mg.gain.linearRampToValueAtTime(lvlAt(Math.min(endT,total)), Math.min(endT,total)-startT);
+        }
+      } else {
+        mg.gain.value = 0.9;
+      }
+
+      // schedule any fire whose audio overlaps this chunk
+      for(const f of fires){
+        const fdur = f.buf.duration / f.rate;
+        if(f.when+fdur < startT || f.when > endT) continue; // no overlap
+        const src = off.createBufferSource(); src.buffer=f.buf; src.playbackRate.value=f.rate;
+        const pan = off.createStereoPanner(); pan.pan.value=f.pan;
+        const g = off.createGain();
+        const localWhen = f.when - startT; // may be negative if it began in a prior chunk
+        const fade = Math.min(0.012, fdur*0.25);
+        // build envelope in absolute (track) time then offset; clamp to >=0 for this chunk
+        const a0 = f.when, a1 = f.when+fade, a2 = Math.max(a1, f.when+fdur-fade), a3 = f.when+fdur;
+        const toLocal = x => x-startT;
+        g.gain.setValueAtTime(0, Math.max(0,toLocal(a0)));
+        g.gain.linearRampToValueAtTime(f.gain, Math.max(0,toLocal(a1)));
+        g.gain.setValueAtTime(f.gain, Math.max(0,toLocal(a2)));
+        g.gain.linearRampToValueAtTime(0, Math.max(0.001,toLocal(a3)));
+        src.connect(pan); pan.connect(g); g.connect(mg);
+        // start can be negative-relative: use offset into the buffer if it began earlier
+        if(localWhen >= 0){ src.start(localWhen); }
+        else { src.start(0, -localWhen*f.rate); }
+        src.stop(Math.max(0.002, toLocal(a3)+0.02));
+      }
+
+      const rb = await off.startRendering();
+      // write this chunk's float samples into the PCM16 output
+      const L = rb.getChannelData(0), R = rb.numberOfChannels>1 ? rb.getChannelData(1) : rb.getChannelData(0);
+      let o = 44 + startF*blockAlign;
+      for(let n=0;n<chunkLen;n++){
+        let sl=Math.max(-1,Math.min(1,L[n])), srr=Math.max(-1,Math.min(1,R[n]));
+        dv.setInt16(o, sl<0?sl*0x8000:sl*0x7FFF, true); o+=2;
+        dv.setInt16(o, srr<0?srr*0x8000:srr*0x7FFF, true); o+=2;
+      }
+      const pct = Math.round(((c+1)/numChunks)*100);
+      fill.style.width = pct+"%";
+      ptime.textContent = "rendering "+pct+"%  ·  "+fmt(endT)+" / "+fmt(total);
+      await new Promise(r=>setTimeout(r,0)); // yield so UI updates and tab stays responsive
+    }
+  } catch(e){
+    console.error(e);
+    toast("Render failed — try a shorter duration."); return endExport();
   }
 
-  fill.style.width="40%"; ptime.textContent="rendering…";
-  let rendered;
-  try { rendered = await off.startRendering(); }
-  catch(e){ toast("Render failed."); rendering=false; btn.classList.remove('rendering'); prog.classList.remove('render'); setLive("idle"); lbl.textContent="export"; return; }
-  fill.style.width="80%"; ptime.textContent="encoding wav…";
-
-  const wav = audioBufferToWav(rendered);
-  const blob = new Blob([wav], {type:'audio/wav'});
+  ptime.textContent = "saving wav…";
+  const blob = new Blob([out], {type:'audio/wav'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   const stamp = new Date().toISOString().replace(/[-:T]/g,'').slice(0,14);
   a.href=url; a.download="soundscape_"+stamp+".wav"; a.click();
-  setTimeout(()=>URL.revokeObjectURL(url), 4000);
+  setTimeout(()=>URL.revokeObjectURL(url), 6000);
 
   fill.style.width="100%"; ptime.textContent="saved "+a.download; lbl.textContent="done ✓";
-  setTimeout(()=>{ btn.classList.remove('rendering'); prog.classList.remove('render');
-    fill.style.width="0%"; ptime.textContent=""; lbl.textContent="export"; setLive("idle"); rendering=false; }, 1800);
+  setTimeout(endExport, 2000);
+}
+function endExport(){
+  document.getElementById('exportbtn').classList.remove('rendering');
+  document.getElementById('progress').classList.remove('render');
+  document.getElementById('progfill').style.width="0%";
+  document.getElementById('ptime').textContent="";
+  document.getElementById('exportlbl').textContent="export";
+  setLive("idle"); rendering=false;
 }
 let rendering=false;
 let _exportRng=null;
 function rngExport(){ if(!_exportRng) _exportRng=makeRng(seedToInt(masterSeedStr+":export")); return _exportRng(); }
 
-/* PCM16 WAV encoder */
-function audioBufferToWav(buf){
-  const numCh=buf.numberOfChannels, len=buf.length, sr=buf.sampleRate;
-  const bytesPerSample=2, blockAlign=numCh*bytesPerSample;
-  const dataLen=len*blockAlign;
-  const ab=new ArrayBuffer(44+dataLen); const dv=new DataView(ab);
-  let o=0;
+/* WAV header writer (into existing Uint8Array) */
+function writeWavHeader(u8, frames, sr, numCh){
+  const blockAlign=numCh*2, dataLen=frames*blockAlign;
+  const dv=new DataView(u8.buffer); let o=0;
   const ws=s=>{ for(let i=0;i<s.length;i++) dv.setUint8(o++,s.charCodeAt(i)); };
   const w32=v=>{ dv.setUint32(o,v,true); o+=4; };
   const w16=v=>{ dv.setUint16(o,v,true); o+=2; };
   ws("RIFF"); w32(36+dataLen); ws("WAVE"); ws("fmt "); w32(16); w16(1); w16(numCh);
   w32(sr); w32(sr*blockAlign); w16(blockAlign); w16(16); ws("data"); w32(dataLen);
-  const chans=[]; for(let c=0;c<numCh;c++) chans.push(buf.getChannelData(c));
-  for(let i=0;i<len;i++){ for(let c=0;c<numCh;c++){
-    let s=Math.max(-1,Math.min(1,chans[c][i])); dv.setInt16(o, s<0?s*0x8000:s*0x7FFF, true); o+=2; } }
-  return ab;
 }
 
 /* ============================================================
